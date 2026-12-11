@@ -1,7 +1,7 @@
 /* NXPDF-Lite —— 唔用 pdf-lib:pdf.js 顯示/讀欄位,qpdf 處理結構(解密、修復、填表、頁面、疊加),pdfw.js 砌疊加層 */
 'use strict';
 (() => {
-const VER = 'v0.1.2';
+const VER = 'v0.2.0';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const el = (t, c, txt) => { const e = document.createElement(t); if (c) e.className = c; if (txt != null) e.textContent = txt; return e; };
 const SVG = 'http://www.w3.org/2000/svg';
@@ -25,7 +25,7 @@ $('#ver').textContent = VER;
 const S = {
   srcs: [], pages: [], objs: [], vals: {}, imgs: {}, name: '', fh: null, z: 1, tool: 'select', sel: null,
   und: [], red: [], last: '', dirty: false, cur: 0, rsel: new Set(), homeOpen: false, edit: null,
-  def: Object.assign({ fs: 12, color: '#1a1a1a', bold: false, mark: 'v', ccolor: '#1a1a1a', pen: 'pen', pcolor: '#1f3fbf', plw: 1.5, hcolor: '#ffe600', hlw: 12, shape: 'rect', scolor: '#c0392b', slw: 1.5, dfmt: 'YYYY-MM-DD' }, lsGet('nxl-def', {})),
+  def: Object.assign({ fs: 12, color: '#1a1a1a', bold: false, mark: 'v', ccolor: '#1a1a1a', pen: 'pen', pcolor: '#1f3fbf', plw: 1.5, hcolor: '#ffe600', hlw: 12, shape: 'rect', scolor: '#c0392b', slw: 1.5, ucolor: '#1f3fbf', stcolor: '#c0392b', dfmt: 'YYYY-MM-DD' }, lsGet('nxl-def', {})),
 };
 window.__lite = S;
 const saveDef = () => lsSet('nxl-def', S.def);
@@ -391,7 +391,7 @@ function fitText(o) {
 }
 function objEl(o) {
   const d = el('div', 'o' + (o.t === 'white' ? ' white' : '')); d.dataset.id = o.id; place(d, o);
-  if (o.t === 'text') { const t = el('div', 'tx'); t.style.font = fontStr(o); t.style.lineHeight = '1.25'; t.style.color = o.color; t.style.paddingLeft = '1px'; t.textContent = textLines(o).join('\n'); d.append(t); }
+  if (o.t === 'text') { const t = el('div', 'tx'); t.style.font = fontStr(o); t.style.lineHeight = '1.25'; t.style.color = o.color; t.style.paddingLeft = '1px'; t.style.textDecoration = [o.ul ? 'underline' : '', o.st ? 'line-through' : ''].join(' ').trim() || 'none'; t.style.textDecorationThickness = Math.max(0.5, o.fs * 0.07) + 'px'; t.style.textUnderlineOffset = (o.fs * 0.12) + 'px'; t.textContent = textLines(o).join('\n'); d.append(t); }
   else if (o.t === 'img') { const im = new Image(); im.src = (S.imgs[o.img] || {}).url || ''; im.draggable = false; im.alt = ''; d.append(im); }
   else if (o.t !== 'white') d.append(objSvg(o));
   if (S.sel === o.id) { d.classList.add('sel'); if (!['line', 'arrow'].includes(o.t)) d.append(el('div', 'hd')); }
@@ -498,6 +498,7 @@ function rubber(ev, ly, e, p0) {
   ly.addEventListener('pointermove', mv); ly.addEventListener('pointerup', up); ly.addEventListener('pointercancel', up);
 }
 function ink(ev, ly, e, p0) {
+  if (S.def.pen === 'ul' || S.def.pen === 'st') { markLine(ev, ly, e, p0); return; }
   const hl = S.def.pen === 'hl', color = hl ? S.def.hcolor : S.def.pcolor, lw = hl ? S.def.hlw : S.def.plw, pts = [[p0.x, p0.y]];
   const s = svgEl('svg', { style: `position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;${hl ? 'mix-blend-mode:multiply' : ''}`, viewBox: `0 0 ${pageOfLy(ly).W} ${pageOfLy(ly).H}` });
   const pl = svgEl('polyline', { fill: 'none', stroke: color, 'stroke-width': lw, 'stroke-linecap': hl ? 'butt' : 'round', 'stroke-linejoin': 'round', 'stroke-opacity': hl ? 0.4 : 1 });
@@ -507,6 +508,37 @@ function ink(ev, ly, e, p0) {
     ly.removeEventListener('pointermove', mv); ly.removeEventListener('pointerup', up); ly.removeEventListener('pointercancel', up); s.remove();
     if (pts.length === 1) pts.push([p0.x + 0.5, p0.y + 0.5]);
     const o = { t: 'ink', page: e.uid, pts: pts.map((q) => [Math.round(q[0] * 100) / 100, Math.round(q[1] * 100) / 100]), color, lw, hl }; bboxPts(o); addObj(o, false);
+  };
+  ly.addEventListener('pointermove', mv); ly.addEventListener('pointerup', up); ly.addEventListener('pointercancel', up);
+}
+async function textBoxes(e) {   // 頁面原有文字(畫面座標),俾底線/刪除線對齊用
+  const src = S.srcs[e.src]; src.tc = src.tc || {};
+  if (!src.tc[e.idx]) { try { src.tc[e.idx] = await pjOf(e).getTextContent(); } catch (err) { src.tc[e.idx] = { items: [] }; } }
+  const vp = vpOf(e), out = [];
+  for (const it of src.tc[e.idx].items) {
+    if (!it.str || !it.str.trim() || !it.width) continue; const t = pdfjsLib.Util.transform(vp.transform, it.transform);
+    if (Math.abs(t[1]) > 1e-3 || Math.abs(t[2]) > 1e-3 || t[0] <= 0) continue;   // 只對齊橫向文字
+    const fh = Math.abs(t[3]); out.push({ x0: t[4], x1: t[4] + it.width * vp.scale, base: t[5], fh });
+  }
+  return out;
+}
+function markLine(ev, ly, e, p0) {
+  const st = S.def.pen === 'st', color = st ? S.def.stcolor : S.def.ucolor;
+  const s = svgEl('svg', { style: 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none', viewBox: `0 0 ${e.W} ${e.H}` });
+  const ln = svgEl('line', { x1: p0.x, y1: p0.y, x2: p0.x, y2: p0.y, stroke: color, 'stroke-width': 1.5, 'stroke-linecap': 'butt', 'stroke-opacity': 0.7 });
+  s.append(ln); ly.append(s); ly.setPointerCapture(ev.pointerId); let x1 = p0.x; const tb = textBoxes(e);
+  const mv = (e2) => { x1 = ptOf(e2, ly).x; ln.setAttribute('x2', x1); };
+  const up = async () => {
+    ly.removeEventListener('pointermove', mv); ly.removeEventListener('pointerup', up); ly.removeEventListener('pointercancel', up); s.remove();
+    let a = Math.min(p0.x, x1), b = Math.max(p0.x, x1); if (b - a < 3) return;
+    let y = p0.y, lw = 1.5; const hits = (await tb).filter((t) => p0.y >= t.base - t.fh * 0.9 && p0.y <= t.base + t.fh * 0.35 && t.x1 > a && t.x0 < b);
+    if (hits.length) {
+      const ref = hits.reduce((m, t) => (Math.abs(t.base - t.fh * 0.3 - p0.y) < Math.abs(m.base - m.fh * 0.3 - p0.y) ? t : m)), line = hits.filter((t) => Math.abs(t.base - ref.base) < ref.fh * 0.3);
+      const L = Math.min(...line.map((t) => t.x0)), R = Math.max(...line.map((t) => t.x1)), fh = Math.max(...line.map((t) => t.fh));
+      a = Math.max(a, L); b = Math.min(b, R);
+      y = st ? ref.base - fh * 0.3 : ref.base + fh * 0.14; lw = clamp(fh * 0.07, 0.6, 3);
+    }
+    const o = { t: 'line', page: e.uid, pts: [[a, y], [b, y]], color, lw: Math.round(lw * 100) / 100 }; bboxPts(o); addObj(o, false);
   };
   ly.addEventListener('pointermove', mv); ly.addEventListener('pointerup', up); ly.addEventListener('pointercancel', up);
 }
@@ -560,6 +592,8 @@ function showFmt() {
       sw(COLORS.text, o.color, upd((c) => { o.color = S.def.color = c; }));
       numIn('大細', o.fs, 4, 200, 1, upd((v) => { o.fs = S.def.fs = v; }));
       seg([['b', 'B', '粗體']], o.bold ? 'b' : '', upd(() => { o.bold = S.def.bold = !o.bold; }));
+      seg([['u', 'U', '底線']], o.ul ? 'u' : '', upd(() => { o.ul = !o.ul; })); bar.lastChild.firstChild.style.textDecoration = 'underline';
+      seg([['s', 'S', '刪除線']], o.st ? 's' : '', upd(() => { o.st = !o.st; })); bar.lastChild.firstChild.style.textDecoration = 'line-through';
       const prof = lsGet('nxl-prof', []);
       if (prof.length) { const s = el('select'); s.append(new Option('常用資料…', '')); for (const p of prof) s.append(new Option(p.label + ':' + p.value, p.value)); s.onchange = () => { if (s.value) { o.text = o.text ? o.text + s.value : s.value; fitText(o); redrawObj(o); commit(); } s.value = ''; }; bar.append(s); }
       bar.append(btn('改文字', '', () => editText(o)));
@@ -579,7 +613,8 @@ function showFmt() {
   }
   if (t === 'check') { bar.append(el('span', 'lb', '剔號款式')); seg([['v', '✓'], ['x', '✗'], ['dot', '●']], S.def.mark, upd((m) => { S.def.mark = m; })); sw(COLORS.text, S.def.ccolor, upd((c) => { S.def.ccolor = c; })); bar.hidden = false; return; }
   if (t === 'pen') {
-    seg([['pen', '手寫筆'], ['hl', '螢光筆']], S.def.pen, upd((m) => { S.def.pen = m; }));
+    seg([['pen', '手寫筆'], ['hl', '螢光筆'], ['ul', 'U', '底線'], ['st', 'S', '刪除線']], S.def.pen, upd((m) => { S.def.pen = m; })); { const g = bar.lastChild.children; g[2].style.textDecoration = 'underline'; g[3].style.textDecoration = 'line-through'; }
+    if (S.def.pen === 'ul' || S.def.pen === 'st') { const k = S.def.pen === 'ul' ? 'ucolor' : 'stcolor'; sw(COLORS.text, S.def[k], upd((c) => { S.def[k] = c; })); bar.append(el('span', 'lb', '· 沿住文字拉,自動對齊')); bar.hidden = false; return; }
     if (S.def.pen === 'hl') { sw(COLORS.hl, S.def.hcolor, upd((c) => { S.def.hcolor = c; })); numIn('粗幼', S.def.hlw, 2, 40, 1, upd((v) => { S.def.hlw = v; })); }
     else { sw(COLORS.text, S.def.pcolor, upd((c) => { S.def.pcolor = c; })); numIn('粗幼', S.def.plw, 0.5, 10, 0.5, upd((v) => { S.def.plw = v; })); }
     bar.append(el('span', 'lb', '· 撳「選擇」(或 Esc)停筆')); bar.hidden = false; return;
@@ -603,7 +638,7 @@ for (const b of $$('.tool[data-tool]')) {
       { label: '圖片', sub: '由檔案揀', fn: () => $('#f-img').click() },
       { label: '相機', sub: '影相放入頁面', fn: () => $('#f-cam').click() }]); return; }
     if (t === 'pen' && S.tool !== 'pen') { setTool('pen'); return; }
-    if (t === 'pen') { menu(b, [{ label: '手寫筆', fn: () => { S.def.pen = 'pen'; saveDef(); showFmt(); } }, { label: '螢光筆', fn: () => { S.def.pen = 'hl'; saveDef(); showFmt(); } }]); return; }
+    if (t === 'pen') { menu(b, [{ label: '手寫筆', fn: () => { S.def.pen = 'pen'; saveDef(); showFmt(); } }, { label: '螢光筆', fn: () => { S.def.pen = 'hl'; saveDef(); showFmt(); } }, { label: '底線', sub: '喺原有文字下面劃線', fn: () => { S.def.pen = 'ul'; saveDef(); showFmt(); } }, { label: '刪除線', sub: '喺原有文字中間劃線', fn: () => { S.def.pen = 'st'; saveDef(); showFmt(); } }]); return; }
     if (t === 'shape' && S.tool === 'shape') { menu(b, [['rect', '方框'], ['ellipse', '圓圈'], ['arrow', '箭咀'], ['line', '直線']].map(([k, l]) => ({ label: l, fn: () => { S.def.shape = k; saveDef(); showFmt(); } }))); return; }
     setTool(t);
   };
@@ -652,7 +687,9 @@ function sigDlg() {
   cv.onpointerdown = (e) => { drawing = true; cv.setPointerCapture(e.pointerId); lp = P(e); ctx.lineCap = ctx.lineJoin = 'round'; ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(lp[0], lp[1], 2.5, 0, 7); ctx.fillStyle = col; ctx.fill(); has = true; };
   cv.onpointermove = (e) => { if (!drawing) return; for (const c of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) { const p = P(c); ctx.beginPath(); ctx.moveTo(lp[0], lp[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); lp = p; } };
   cv.onpointerup = cv.onpointercancel = () => { drawing = false; };
-  foot.append(btn('清除', '', () => { ctx.clearRect(0, 0, cv.width, cv.height); has = false; }), btn('取消', '', closeModal), btn('使用', 'p', () => {
+  const upl = btn('🖼 上載', '', () => { const i = el('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = async () => { const f = i.files[0]; if (!f) return; try { const u = await sigFromImage(f); if (kc.checked) { sigs.unshift(u); lsSet('nxl-sigs', sigs.slice(0, 8)); } closeModal(); placeImage(u, 'sig'); } catch (err) { toast('相片讀唔到:' + err.message); } }; i.click(); });
+  upl.title = '上載簽名相(自動去白色背景)'; upl.style.marginRight = 'auto';
+  foot.append(upl, btn('清除', '', () => { ctx.clearRect(0, 0, cv.width, cv.height); has = false; }), btn('取消', '', closeModal), btn('使用', 'p', () => {
     if (!has) { toast('請先簽名'); return; }
     const d = ctx.getImageData(0, 0, cv.width, cv.height).data; let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0;
     for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) if (d[(y * cv.width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -660,6 +697,21 @@ function sigDlg() {
     const u = o.toDataURL('image/png'); if (kc.checked) { sigs.unshift(u); lsSet('nxl-sigs', sigs.slice(0, 8)); }
     closeModal(); placeImage(u, 'sig');
   }));
+}
+async function sigFromImage(f) {   // 簽名相:去白色/淺色背景變透明,再裁走空白位
+  const bm = await createImageBitmap(f), k = Math.min(1, 1200 / Math.max(bm.width, bm.height)), cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(bm.width * k)); cv.height = Math.max(1, Math.round(bm.height * k)); const cx = cv.getContext('2d'); cx.drawImage(bm, 0, 0, cv.width, cv.height);
+  const id = cx.getImageData(0, 0, cv.width, cv.height), d = id.data, n = cv.width * cv.height, L = new Uint8Array(n);
+  for (let i = 0; i < n; i++) L[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) | 0;
+  const h = new Uint32Array(256); for (let i = 0; i < n; i++) h[L[i]]++; let c = 0, bg = 255; for (let v = 255; v >= 0; v--) { c += h[v]; if (c >= n * 0.4) { bg = v; break; } }   // 背景亮度(最光嗰 40%)
+  const hi = bg - 30, lo = Math.max(0, bg - 110); let x0 = cv.width, y0 = cv.height, x1 = -1, y1 = -1;
+  for (let i = 0; i < n; i++) {
+    const a = L[i] >= hi ? 0 : L[i] <= lo ? 1 : (hi - L[i]) / (hi - lo), na = Math.round(a * d[i * 4 + 3]); d[i * 4 + 3] = na;
+    if (na > 24) { const x = i % cv.width, y = (i / cv.width) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) throw new Error('搵唔到簽名(相片太淺?)');
+  cx.putImageData(id, 0, 0); const pad = 6, o = document.createElement('canvas'); o.width = x1 - x0 + 1 + pad * 2; o.height = y1 - y0 + 1 + pad * 2;
+  o.getContext('2d').drawImage(cv, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad, pad, x1 - x0 + 1, y1 - y0 + 1); return o.toDataURL('image/png');
 }
 function stampUrl(text, sub) {
   const k = 4, fs = 22 * k, cv = document.createElement('canvas'), cx = cv.getContext('2d');
@@ -814,7 +866,15 @@ async function textImage(lines, o, w, h, k) {
   const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.ceil(w * k)); cv.height = Math.max(1, Math.ceil(h * k));
   const cx = cv.getContext('2d'); cx.font = fontStr(o, k); cx.fillStyle = o.color; cx.textBaseline = 'middle';
   const lh = o.fs * 1.25; lines.forEach((l, i) => cx.fillText(l, (o.pad || 1) * k, (o.top != null ? o.top : 0) * k + (i + 0.5) * lh * k));
+  decoText(cx, lines, o, (o.pad || 1) * k, (o.top != null ? o.top : 0) * k, k);
   return canvasRGBA(cv);
+}
+function decoText(cx, lines, o, x0, y0, k) {   // 底線 / 刪除線(cx.font 已經設好,文字用 middle baseline)
+  if (!o.ul && !o.st) return; const lh = o.fs * 1.25 * k, th = Math.max(0.5, o.fs * 0.07) * k;
+  cx.save(); cx.fillStyle = o.color;
+  lines.forEach((l, i) => { const w = cx.measureText(l).width; if (!w) return; const c = y0 + (i + 0.5) * lh;
+    if (o.ul) cx.fillRect(x0, c + o.fs * 0.5 * k, w, th); if (o.st) cx.fillRect(x0, c + o.fs * 0.02 * k - th / 2, w, th); });
+  cx.restore();
 }
 function canvasRGBA(cv) {
   const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data, n = cv.width * cv.height, rgb = new Uint8Array(n * 3), a = new Uint8Array(n); let op = true;
@@ -1024,7 +1084,7 @@ async function rasterFallback(prog) {
 async function paintObj(cx, o, k) {
   cx.save(); cx.scale(k, k);
   if (o.t === 'white') { cx.fillStyle = '#fff'; cx.fillRect(o.x, o.y, o.w, o.h); }
-  else if (o.t === 'text') { cx.font = fontStr(o); cx.fillStyle = o.color; cx.textBaseline = 'middle'; textLines(o).forEach((l, i) => cx.fillText(l, o.x + 1, o.y + (i + 0.5) * o.fs * 1.25)); }
+  else if (o.t === 'text') { cx.font = fontStr(o); cx.fillStyle = o.color; cx.textBaseline = 'middle'; const ls = textLines(o); ls.forEach((l, i) => cx.fillText(l, o.x + 1, o.y + (i + 0.5) * o.fs * 1.25)); decoText(cx, ls, o, o.x + 1, o.y, 1); }
   else if (o.t === 'img') { const im = new Image(); im.src = S.imgs[o.img].url; await im.decode().catch(() => {}); cx.drawImage(im, o.x, o.y, o.w, o.h); }
   else { const s = objSvg(o), xml = new XMLSerializer().serializeToString(s).replace('<svg ', `<svg width="${o.w}" height="${o.h}" `), im = new Image(); im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml); await im.decode().catch(() => {}); if (o.hl) cx.globalCompositeOperation = 'multiply'; cx.drawImage(im, o.x, o.y, o.w, o.h); }
   cx.restore();
